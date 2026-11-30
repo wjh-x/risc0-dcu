@@ -27,6 +27,7 @@
 | DCU-003 | circom-witnesscalc 0.2.1 / prost-build | 构建脚本找不到 protoc | 主机构建工具发现 | 当前编译错误已解决，待功能验证 | 单包 release、两个协议类型编解码通过 |
 | DCU-004 | sppark / risc0-groth16-sys | mont_t.cuh 的默认字数引用同名形参 | C++ 默认参数作用域 | 当前编译错误已解决，待功能验证 | 两份 BN254 头文件编译通过；原 ffi.cu 其余错误待处理 |
 | DCU-005 | risc0-groth16-sys | 写公开输入时主机函数调用设备版 `to()` | CUDA 编译阶段 | 当前编译错误已解决，待功能验证 | DCC 探针及 JSON 对照通过，ffi.cu 已越过首错 |
+| DCU-006 | sppark / Groth16 | MSM 结果与点默认构造不可用 | CUDA 构造函数属性 | 当前编译错误已解决，待功能验证 | 两份源码的 DCU 探针、布局、文件往返通过 |
 
 
 ## 第三部分　详细问题记录
@@ -269,10 +270,66 @@ mont_t.cuh:449:17: note: candidate function not viable: call to __device__ funct
 
 **9. 最终状态**　当前编译错误已解决，待功能验证。公开输入序列化已验证，完整 Groth16 证明生成与验证待测。
 
+#### DCU-006：MSM 结果中的 G1/G2 点无法默认构造
+
+**1. 问题描述**　`risc0-groth16-sys 0.1.0` 的 `/root/risc0/risc0/groth16-sys/kernels/cuda/groth16_prover.cuh` 原第 196 行（现第 197 行）在主机端构造 `msm_results`。
+
+**2. 原始错误信息**　`/root/risc0/log/build_20261130_192210.log:606`，第 3685 行为实际编译命令。
+
+```text
+groth16_prover.cuh:196:17: error: no matching constructor for initialization of 'msm_results'
+groth16_prover.cuh:137:10: note: candidate constructor (the implicit default constructor) not viable: call to __device__ function from __host__ function
+```
+
+**3. 原始代码及功能**　`read_fuzzed_results_from_file()` 先声明 `msm_results fuzzed_results;`，再读入 4 个 G1 点和 1 个 G2 点。`prove()` 的局部结果则由 `msm_g1.invoke()` 和 `msm_g2.invoke()` 写入。
+
+**4. 问题分析**　DCC 在设备阶段检查主机代码，默认构造沿 `msm_results → jacobian_t → fp_t / fp2_t → mont_t` 传递。sppark 0.1.12 的三个底层空构造只有设备属性，外层结构的主机默认构造因此不可用。用真实点类型和结果结构单独编译可复现。原日志中同一机制涉及结果、点暂存对象、Pippenger 的桶等 10 条诊断。
+
+**5. 解决方案**　只给三个空构造增加主机调用属性，保留设备属性。调用方仍负责填入有效坐标。
+
+**6. 改动文件与内容**　以下三对文件逐字节一致。两个头文件中的 `inline` 宏原已包含 `__device__`。
+
+| registry 源码 | 仓库路径补丁 |
+| --- | --- |
+| `/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sppark-0.1.12/sppark/ff/mont_t.cuh` | `/root/risc0/third_party/sppark/sppark/ff/mont_t.cuh` |
+| `/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sppark-0.1.12/sppark/ff/alt_bn128.hpp` | `/root/risc0/third_party/sppark/sppark/ff/alt_bn128.hpp` |
+| `/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sppark-0.1.12/sppark/ff/alt_bn128-fp2.hpp` | `/root/risc0/third_party/sppark/sppark/ff/alt_bn128-fp2.hpp` |
+
+```text
+mont_t.cuh
+-205     inline mont_t() {}
++205     // 空构造只预留坐标存储，主机和设备均可调用。
++206     __host__ inline mont_t() {}
+
+alt_bn128.hpp（原第 64 行的 fp_t() 现为第 67 行）
++64 #  ifdef __CUDA_ARCH__
++65     __host__
++66 #  endif
+ 67     __device__ __forceinline__ fp_t() {}
+
+alt_bn128-fp2.hpp
+-45     inline fp2_t()                              {}
++45     __host__ inline fp2_t()                     {}
+```
+
+三个发布版原件均在 registry 源文件同目录，后缀为 `.orig`，已与发布包核对。另存的 `mont_t.cuh.pre-DCU-006` 保留了 DCU-004 修复。
+
+**7. 正确性与兼容性**　空构造依旧不赋值。点布局、有限域运算和 G2 的设备表示均沿用原实现。`fp_t()` 的新增属性仅在 `__CUDA_ARCH__` 下生效。NVIDIA 和原生 HIP 尚未实测。
+
+**8. 验证过程与结果**　已加载 `/root/dtk_env.sh`，临时目录为 `/tmp/risc0-dcu006.j6MgRY`。
+
+- 修改前 DCC 探针复现原错。对仓库和 registry 分别执行 `nvcc -arch=native -D__ADX__ -I "$blst" -I "$inc" probe.cu -o check`，其中 `blst` 为 blst-0.3.15 的 `blst/src`，`inc` 为相应的 `sppark` 目录。两份程序在 gfx906 上运行通过。
+- 主机端 G1/G2/结果大小为 96/192/576 字节，设备内核回报 96/96/480 字节。`./check fres.bin checked.bin && cmp before-roundtrip.bin checked.bin` 验证 576 字节样本经主机读入、赋值、写回，与修改前主机程序逐字节一致。
+- 在临时目录执行 `w="$PWD" python3 replay.py actual` 重放原 `ffi.cu` 编译命令。`actual-ffi.log` 中 10 条原始点构造诊断消失；编译仍退出 1，首错为 `groth16_prover.cuh:383` 的 `fr_t rs = r * s;`。
+
+**9. 最终状态**　当前编译错误已解决，待功能验证。完整 MSM 数值和 Groth16 证明生成与验证仍待测。
+
 ## 第四部分　当前移植进度与遗留问题
 
 sppark 的 CUDA 编译和设备枚举已通过。cust_raw 已链接 DTK 驱动库并枚举到 1 张 DCU。ZKP、RV32IM、recursion、Keccak、Groth16 的完整编译、r0vm 最终链接、Zeth 集成及证明生成与 receipt 验证仍待实测。下一轮从操作者提供的新错误继续。
 
 DCU-003 的协议生成和单包构建已通过。日志第 453 行起另有并行 CUDA 编译任务的诊断，留待操作者重新整体编译后按首错处理。
 
-DCU-004 的 Montgomery 默认参数和 DCU-005 的公开输入序列化均已通过局部验证。重放最新日志的 Groth16 翻译单元后，首条剩余错误位于 `groth16_prover.cuh:197` 的 `msm_results` 构造。组件编译和端到端证明验证待完成。
+DCU-004 的 Montgomery 默认参数和 DCU-005 的公开输入序列化均已通过局部验证。其后的 MSM 结果默认构造已按 DCU-006 修复。
+
+以 `build_20261130_192210.log` 为基准，按文件、行号和诊断文本去重，共 19 条源码诊断，按操作归为 6 组。已修 2 组：公开输入 `to()`（1 条）、MSM 点类型默认构造（10 条）。待修 4 组：`fr_t` 乘法（1 条，当前首错为 `groth16_prover.cuh:383`）、`coeff_t` 默认构造（1 条）、点运算中的域操作（4 条）、MSM 内核启动调用（2 条）。原日志触及编译器报错上限，局部重放后同组可出现更多位置。

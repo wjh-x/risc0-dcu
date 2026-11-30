@@ -42,7 +42,7 @@ public:
         {   x[threadIdx.x&1] = a; return *this;   }
     };
 
-    inline fp2_t()                              {}
+    __host__ inline fp2_t()                     {}
     inline fp2_t(const fp_mont& a) : fp_mont(a) {}
     inline fp2_t(const mem_t* p)                { *this = p->x[threadIdx.x&1]; }
     inline void store(mem_t* p) const           { p->x[threadIdx.x&1] = *this; }

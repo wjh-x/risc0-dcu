@@ -202,7 +202,8 @@ public:
     inline const uint32_t& operator[](size_t i) const   { return even[i]; }
     inline constexpr size_t len() const                 { return n;       }
 
-    inline mont_t() {}
+    // 空构造只预留坐标存储，主机和设备均可调用。
+    __host__ inline mont_t() {}
     inline mont_t(const uint32_t *p)
     {
         for (size_t i = 0; i < n; i++)
