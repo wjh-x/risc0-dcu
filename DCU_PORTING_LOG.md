@@ -26,6 +26,7 @@
 | DCU-002 | cust_raw / find_cuda_helper | 未识别直接包含 libcuda.so 的目录 | 驱动库路径探测 | 当前编译错误已解决，待功能验证 | release 链接、Driver API 枚举通过 |
 | DCU-003 | circom-witnesscalc 0.2.1 / prost-build | 构建脚本找不到 protoc | 主机构建工具发现 | 当前编译错误已解决，待功能验证 | 单包 release、两个协议类型编解码通过 |
 | DCU-004 | sppark / risc0-groth16-sys | mont_t.cuh 的默认字数引用同名形参 | C++ 默认参数作用域 | 当前编译错误已解决，待功能验证 | 两份 BN254 头文件编译通过；原 ffi.cu 其余错误待处理 |
+| DCU-005 | risc0-groth16-sys | 写公开输入时主机函数调用设备版 `to()` | CUDA 编译阶段 | 当前编译错误已解决，待功能验证 | DCC 探针及 JSON 对照通过，ffi.cu 已越过首错 |
 
 
 ## 第三部分　详细问题记录
@@ -229,10 +230,49 @@ nvcc -arch=native -I "$idx/sppark-0.1.12/sppark" -I "$idx/blst-0.3.15/blst/src" 
 
 **9. 最终状态**　当前编译错误已解决，待功能验证。已验证默认参数修复；Groth16 整体编译、设备端数值正确性和证明验证仍待实测。
 
+#### DCU-005：写公开输入时，主机函数被检查为调用设备端 `to()`
+
+**1. 问题描述**　`risc0-groth16-sys 0.1.0` 的 `kernels/cuda/ffi.cu:38` 引入 `groth16_prover.cuh`。首错位于 `write_public_file()` 原第 89 行。
+
+**2. 原始错误信息**　`/root/risc0/log/build_20261130_192210.log:593`，第 3685 行为 cc-rs 实际命令。
+
+```text
+groth16_prover.cuh:89:7: error: no matching member function for call to 'to'
+mont_t.cuh:449:17: note: candidate function not viable: call to __device__ function from __host__ function
+```
+
+**3. 原始代码及功能**　`groth16_prover::prove()` 的主机线程从 `witness[1]` 开始取公开输入（现第 289–291 行）。写文件时逐项复制标量，调用 `v.to()` 转入 Montgomery 表示。BLST 的流输出在副本上调用 `from()`，输出带 `0x` 前缀的 64 位十六进制字符串。
+
+**4. 问题分析**　sppark 0.1.12 的 `ff/alt_bn128.hpp:49,86` 根据编译阶段选择 BN254 类型。DTK 的 CUDA 主机阶段使用 BLST；设备阶段定义 `__CUDA_ARCH__`，此时 `fr_t::to()` 来自设备专用的 `mont_t.cuh`。原保护只覆盖流输出，DCC 在设备阶段检查这个主机函数时仍看到了 `v.to()`。提取原函数单独编译也能复现该诊断。
+
+**5. 解决方案**　将已有的 `#ifndef __CUDA_ARCH__` 上移两行，使复制、转换和输出处于同一主机分支。
+
+**6. 改动文件与内容**　`/root/risc0/risc0/groth16-sys/kernels/cuda/groth16_prover.cuh`（RISC0 自有源码，修复随仓库保存）。
+
+```text
+-88     fr_t v = public_vars[i];
+-89     v.to();
+-90 #ifndef __CUDA_ARCH__
++88 #ifndef __CUDA_ARCH__
++89     // 公开输入在主机端转为 Montgomery 表示，供下方输出运算符编码。
++90     fr_t v = public_vars[i];
++91     v.to();
+```
+
+**7. 正确性与兼容性**　主机预处理后的三步顺序相同，转换只操作副本。改动限于文件输出循环。NVIDIA CUDA 沿用原有主机分支条件，尚未在 NVIDIA 硬件实测。
+
+**8. 验证过程与结果**　已加载 `/root/dtk_env.sh`。在远程临时目录 `/tmp/risc0-dcu005.Z8RH1M` 从修改前后源码提取同一函数，使用真实的 sppark、BLST 头文件和已有的 `libblst.a`。
+
+- `bash probe.sh before dcu` 复现首错，`bash probe.sh after dcu` 编译成功；DCC 对象也成功链接。修改前后的主机 C++ 版本均编译成功。
+- `python3 check_json.py` 对照原版主机、修改后主机和修改后 DCC 三个程序。空数组、单值和 21 个混合值（含 0、跨 limb 值、标量模数减一）输出逐字节相同。全部字符串解码后与输入整数相符，输入缓冲区保持原值。
+- `python3 replay.py` 在原 crate 目录重放日志第 3685 行的 `nvcc -c kernels/cuda/ffi.cu` 命令，对象输出指向临时目录。`ffi-after.log` 中原诊断已消失，编译退出 1，下一条为现第 197 行的 `no matching constructor for initialization of 'msm_results'`（原第 196 行）。
+
+**9. 最终状态**　当前编译错误已解决，待功能验证。公开输入序列化已验证，完整 Groth16 证明生成与验证待测。
+
 ## 第四部分　当前移植进度与遗留问题
 
 sppark 的 CUDA 编译和设备枚举已通过。cust_raw 已链接 DTK 驱动库并枚举到 1 张 DCU。ZKP、RV32IM、recursion、Keccak、Groth16 的完整编译、r0vm 最终链接、Zeth 集成及证明生成与 receipt 验证仍待实测。下一轮从操作者提供的新错误继续。
 
 DCU-003 的协议生成和单包构建已通过。日志第 453 行起另有并行 CUDA 编译任务的诊断，留待操作者重新整体编译后按首错处理。
 
-新日志第 194 行的 Montgomery 模板错误已按 DCU-004 修正。Groth16 当前停在主机／设备函数调用，尚未完成该组件编译。
+DCU-004 的 Montgomery 默认参数和 DCU-005 的公开输入序列化均已通过局部验证。重放最新日志的 Groth16 翻译单元后，首条剩余错误位于 `groth16_prover.cuh:197` 的 `msm_results` 构造。组件编译和端到端证明验证待完成。

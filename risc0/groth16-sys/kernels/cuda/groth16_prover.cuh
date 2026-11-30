@@ -85,9 +85,10 @@ void write_public_file(const char* file_path, slice_t<fr_t> public_vars) {
 
   public_file << "[";
   for (size_t i = 0; i < public_vars.size(); i++) {
+#ifndef __CUDA_ARCH__
+    // 公开输入在主机端转为 Montgomery 表示，供下方输出运算符编码。
     fr_t v = public_vars[i];
     v.to();
-#ifndef __CUDA_ARCH__
     public_file << "\"" << v << "\"";
 #endif
     if (i < public_vars.size() - 1) {
