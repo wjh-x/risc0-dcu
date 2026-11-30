@@ -1,0 +1,32 @@
+warning: output filename collision.
+The bin target `r0vm` in package `risc0-r0vm v3.0.5 (/root/risc0/risc0/r0vm)` has the same output filename as the bin target `r0vm` in package `cargo-risczero v3.0.5 (/root/risc0/risc0/cargo-risczero)`.
+Colliding filename is: /root/risc0/target/release/r0vm
+The targets should have unique names.
+Consider changing their names to be unique or compiling them separately.
+This may become a hard error in the future; see <https://github.com/rust-lang/cargo/issues/6313>.
+warning: output filename collision.
+The bin target `r0vm` in package `risc0-r0vm v3.0.5 (/root/risc0/risc0/r0vm)` has the same output filename as the bin target `r0vm` in package `cargo-risczero v3.0.5 (/root/risc0/risc0/cargo-risczero)`.
+Colliding filename is: /root/risc0/target/release/r0vm.dwp
+The targets should have unique names.
+Consider changing their names to be unique or compiling them separately.
+This may become a hard error in the future; see <https://github.com/rust-lang/cargo/issues/6313>.
+   Compiling sppark v0.1.12
+   Compiling regex-automata v0.4.10
+   Compiling itertools v0.14.0
+   Compiling approx v0.5.1
+   Compiling thiserror-impl v1.0.69
+   Compiling mime v0.3.17
+   Compiling rustls v0.21.12
+   Compiling sha1-checked v0.10.0
+   Compiling vek v0.15.10
+   Compiling cust_raw v0.11.3
+error: failed to run custom build command for `cust_raw v0.11.3`
+
+Caused by:
+  process didn't exit successfully: `/root/risc0/target/release/build/cust_raw-6480bdfafa13a99c/build-script-build` (exit status: 101)
+  --- stderr
+
+  thread 'main' panicked at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/find_cuda_helper-0.2.0/src/lib.rs:12:13:
+  Could not find a cuda installation
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+warning: build failed, waiting for other jobs to finish...

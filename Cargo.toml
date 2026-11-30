@@ -78,3 +78,7 @@ opt-level = 3
 
 [profile.release]
 lto = true
+
+[patch.crates-io]
+find_cuda_helper = { path = "third_party/find_cuda_helper" }
+sppark = { path = "third_party/sppark" }
