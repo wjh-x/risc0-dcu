@@ -45,6 +45,32 @@ protected:
 private:
     uint32_t even[n];
 
+#if defined(__AMDGCN__)
+    // DCU 用显式进位、借位连接 32 位字，避免跨内联汇编传递 PTX 条件码。
+    static inline uint32_t sub_words(uint32_t* out, const uint32_t* a, const uint32_t* b)
+    {
+        uint32_t borrow = 0;
+        for (size_t i = 0; i < n; i++) {
+            uint64_t diff = uint64_t(a[i]) - b[i] - borrow;
+            out[i] = uint32_t(diff);
+            borrow = uint32_t(diff >> 63);
+        }
+        return borrow;
+    }
+
+    // acc += a * word，返回超出 n 个字的进位。
+    static inline uint32_t add_product(uint32_t* acc, const uint32_t* a, uint32_t word)
+    {
+        uint64_t carry = 0;
+        for (size_t i = 0; i < n; i++) {
+            uint64_t sum = uint64_t(a[i]) * word + acc[i] + carry;
+            acc[i] = uint32_t(sum);
+            carry = sum >> 32;
+        }
+        return uint32_t(carry);
+    }
+#endif
+
     static inline void mul_n(uint32_t* acc, const uint32_t* a, uint32_t bi,
                              size_t n = mont_t::n)
     {
@@ -221,15 +247,27 @@ public:
 
     inline mont_t& operator+=(const mont_t& b)
     {
+#if defined(__AMDGCN__)
+        uint32_t carry = add_product(even, &b[0], 1);
+        uint32_t tmp[n];
+        final_sub(carry, tmp);
+        return *this;
+#else
         cadd_n(&even[0], &b[0]);
         final_subc();
         return *this;
+#endif
     }
     friend inline mont_t operator+(mont_t a, const mont_t& b)
     {   return a += b;   }
 
     inline mont_t& operator<<=(unsigned l)
     {
+#if defined(__AMDGCN__)
+        while (l--)
+            *this += *this;
+        return *this;
+#else
         while (l--) {
             asm("add.cc.u32 %0, %0, %0;" : "+r"(even[0]));
             for (size_t i = 1; i < n; i++)
@@ -238,6 +276,7 @@ public:
         }
 
         return *this;
+#endif
     }
     friend inline mont_t operator<<(mont_t a, unsigned l)
     {   return a <<= l;   }
@@ -273,6 +312,16 @@ public:
 
     inline mont_t& operator-=(const mont_t& b)
     {
+#if defined(__AMDGCN__)
+        uint32_t mask = 0u - sub_words(even, even, &b[0]);
+        uint64_t carry = 0;
+        for (size_t i = 0; i < n; i++) {
+            uint64_t sum = uint64_t(even[i]) + (MOD[i] & mask) + carry;
+            even[i] = uint32_t(sum);
+            carry = sum >> 32;
+        }
+        return *this;
+#else
         size_t i;
         uint32_t tmp[n], borrow;
 
@@ -292,6 +341,7 @@ public:
         asm("}");
 
         return *this;
+#endif
     }
     friend inline mont_t operator-(mont_t a, const mont_t& b)
     {   return a -= b;   }
@@ -299,6 +349,9 @@ public:
 #if 1
     inline mont_t& cneg(bool flag)
     {
+#if defined(__AMDGCN__)
+        return *this = csel(mont_t(0u) - *this, *this, flag);
+#else
         size_t i;
         uint32_t tmp[n], is_zero = even[0];
         asm("{ .reg.pred %flag; setp.ne.u32 %flag, %0, 0;" :: "r"((int)flag));
@@ -316,6 +369,7 @@ public:
 
         asm("}");
         return *this;
+#endif
     }
     static inline mont_t cneg(mont_t a, bool flag)
     {   return a.cneg(flag);   }
@@ -350,6 +404,12 @@ public:
     // make the value "positive" and return the original "sign"
     inline bool abs()
     {
+#if defined(__AMDGCN__)
+        mont_t neg = mont_t(0u) - *this;
+        bool sign = neg[n-1] < even[n-1];
+        *this = csel(neg, *this, sign);
+        return sign;
+#else
         size_t i;
         uint32_t tmp[n], sign;
 
@@ -365,6 +425,7 @@ public:
         asm("}");
 
         return sign;
+#endif
     }
 
 private:
@@ -402,6 +463,22 @@ private:
 public:
     friend inline mont_t operator*(const mont_t& a, const mont_t& b)
     {
+#if defined(__AMDGCN__)
+        mont_t acc(0u);
+        uint32_t high = 0;
+        for (size_t i = 0; i < n; i++) {
+            uint64_t top = uint64_t(high) + add_product(acc.even, a.even, b[i]);
+            // M0 = -MOD[0]^{-1} mod 2^32。加上这行后最低字为零，可精确右移一个字。
+            top += add_product(acc.even, MOD, acc[0] * M0);
+            for (size_t j = 1; j < n; j++)
+                acc[j-1] = acc[j];
+            acc[n-1] = uint32_t(top);
+            high = uint32_t(top >> 32);
+        }
+        uint32_t tmp[n];
+        acc.final_sub(high, tmp);
+        return acc;
+#else
         if (N%32 == 0) {
             return wide_t{a, b};
         } else {
@@ -421,12 +498,19 @@ public:
 
             return even;
         }
+#endif
     }
     inline mont_t& operator*=(const mont_t& a)
     {   return *this = *this * a;   }
 
     inline mont_t& sqr()
-    {   return *this = wide_t{*this};   }
+    {
+#if defined(__AMDGCN__)
+        return *this *= *this;
+#else
+        return *this = wide_t{*this};
+#endif
+    }
 
     // raise to a variable power, variable in respect to threadIdx,
     // but mind the ^ operator's precedence!
@@ -441,7 +525,7 @@ public:
     inline mont_t& operator^=(int p)
     {   return pow_byref(*this, p);   }
     friend inline mont_t operator^(mont_t a, int p)
-    {   return p == 2 ? (mont_t)wide_t{a} : a ^= p;   }
+    {   return p == 2 ? a.sqr() : a ^= p;   }
     inline mont_t operator()(int p)
     {   return *this^p;   }
     friend inline mont_t sqr(const mont_t& a)
@@ -513,6 +597,9 @@ public:
 
     static inline mont_t one(int or_zero)
     {
+#if defined(__AMDGCN__)
+        return csel(mont_t(0u), one(), or_zero);
+#else
         mont_t ret;
         asm("{ .reg.pred %or_zero;");
         asm("setp.ne.s32 %or_zero, %0, 0;" : : "r"(or_zero));
@@ -520,6 +607,7 @@ public:
             asm("selp.u32 %0, 0, %1, %or_zero;" : "=r"(ret[i]) : "r"(ONE[i]));
         asm("}");
         return ret;
+#endif
     }
 
     inline bool is_one() const
@@ -574,6 +662,9 @@ public:
 
     friend inline mont_t czero(const mont_t& a, int set_z)
     {
+#if defined(__AMDGCN__)
+        return csel(mont_t(0u), a, set_z);
+#else
         mont_t ret;
         asm("{ .reg.pred %set_z;");
         asm("setp.ne.s32 %set_z, %0, 0;" : : "r"(set_z));
@@ -581,10 +672,17 @@ public:
             asm("selp.u32 %0, 0, %1, %set_z;" : "=r"(ret[i]) : "r"(a[i]));
         asm("}");
         return ret;
+#endif
     }
 
     static inline mont_t csel(const mont_t& a, const mont_t& b, int sel_a)
     {
+#if defined(__AMDGCN__)
+        mont_t ret;
+        for (size_t i = 0; i < n; i++)
+            ret[i] = sel_a ? a[i] : b[i];
+        return ret;
+#else
         mont_t ret;
         asm("{ .reg.pred %sel_a;");
         asm("setp.ne.s32 %sel_a, %0, 0;" : : "r"(sel_a));
@@ -592,6 +690,7 @@ public:
             asm("selp.u32 %0, %1, %2, %sel_a;" : "=r"(ret[i]) : "r"(a[i]), "r"(b[i]));
         asm("}");
         return ret;
+#endif
     }
 
 private:
@@ -618,6 +717,9 @@ private:
     }
     inline void mul_by_1()
     {
+#if defined(__AMDGCN__)
+        *this *= mont_t(1u);
+#else
         mont_t odd;
 
         #pragma unroll
@@ -628,10 +730,16 @@ private:
 
         cadd_n(&even[0], &odd[1], n-1);
         asm("addc.u32 %0, %0, 0;" : "+r"(even[n-1]));
+#endif
     }
 
     inline void final_sub(uint32_t carry, uint32_t* tmp)
     {
+#if defined(__AMDGCN__)
+        uint32_t borrow = sub_words(tmp, even, MOD);
+        for (size_t i = 0; i < n; i++)
+            even[i] = (carry || !borrow) ? tmp[i] : even[i];
+#else
         size_t i;
         asm("{ .reg.pred %top;");
 
@@ -647,6 +755,7 @@ private:
             asm("@%top mov.b32 %0, %1;" : "+r"(even[i]) : "r"(tmp[i]));
 
         asm("}");
+#endif
     }
 
     inline void final_subc()
@@ -698,6 +807,9 @@ public:
     static inline mont_t dot_product(const mont_t& a, const mont_t& b,
                                      const mont_t& c, const mont_t& d)
     {
+#if defined(__AMDGCN__)
+        return a*b + c*d;
+#else
         if (N%32 == 0 || N%32 > 30) {
             return a*b + c*d;   // can be improved too...
         } else {
@@ -717,6 +829,7 @@ public:
 
             return even;
         }
+#endif
     }
 
     static inline mont_t dot_product(const mont_t a[], const mont_t* b_ptr,
@@ -775,8 +888,9 @@ public:
     {
         mont_t ret;
 
+        // Fp2 传入逻辑 warp 内的 lane 编号，Wave64 的两个半波分别取数。
         for (size_t i = 0; i < n; i++)
-            ret[i] = __shfl_sync(mask, even[i], idx);
+            ret[i] = __shfl_sync(mask, even[i], idx, 32);
 
         return ret;
     }
