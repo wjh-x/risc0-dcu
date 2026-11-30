@@ -53,11 +53,12 @@ __device__ __forceinline__
 uint32_t sum_up(uint32_t sum, const uint32_t limit = WARP_SZ)
 {
     #pragma unroll
-    for (uint32_t off = 1; off < limit; off <<= 1)
-        asm("{ .reg.b32 %v; .reg.pred %did;"
-            "  shfl.sync.up.b32 %v|%did, %0, %1, 0, 0xffffffff;"
-            "  @%did add.u32 %0, %0, %v;"
-            "}" : "+r"(sum) : "r"(off));
+    for (uint32_t off = 1; off < limit; off <<= 1) {
+        // limit 控制累加步数，取数始终在同一个 32 线程逻辑 warp 中进行。
+        uint32_t prev = __shfl_up_sync(0xffffffff, sum, off, WARP_SZ);
+        if (threadIdx.x % WARP_SZ >= off)
+            sum += prev;
+    }
 
     return sum;
 }
@@ -166,11 +167,10 @@ static void upper_sort(uint2 dst[], const uint32_t src[], uint32_t len,
         if (sub_laneid == blockIdx.x)
             counters[warp_off] = sum;
 
-        asm("{ .reg.b32 %v; .reg.pred %did;");
-        asm("shfl.sync.up.b32 %v|%did, %0, 1, 0, 0xffffffff;" :: "r"(sum));
-        asm("@%did mov.b32 %0, %v;" : "+r"(h.x));
-        asm("}");
-        h.y = __shfl_down_sync(0xffffffff, sum, gridDim.x-1) - h.x;
+        uint32_t prev = __shfl_up_sync(0xffffffff, sum, 1, WARP_SZ);
+        if (laneid != 0)
+            h.x = prev;
+        h.y = __shfl_down_sync(0xffffffff, sum, gridDim.x-1, WARP_SZ) - h.x;
 
         if (blockIdx.x == 0 && sub_laneid == 0 && warp_off < 1<<bits)
             *(uint2*)hptr = h;
@@ -199,7 +199,7 @@ static void upper_sort(uint2 dst[], const uint32_t src[], uint32_t len,
     __syncthreads();
 
     carry_sum = sum_up(carry_sum, SORT_BLOCKDIM/WARP_SZ);
-    carry_sum = __shfl_sync(0xffffffff, carry_sum, warpid);
+    carry_sum = __shfl_sync(0xffffffff, carry_sum, warpid, WARP_SZ);
 
     uint32_t lane_off = warpid*WARP_SZ*N_SUMS + laneid;
 
@@ -268,7 +268,7 @@ static void lower_sort(uint32_t dst[], const uint2 src[],
 
         sum = sum_up(sum);
         if (i > 0)
-            sum += __shfl_sync(0xffffffff, prefix_sums[i-1], WARP_SZ-1);
+            sum += __shfl_sync(0xffffffff, prefix_sums[i-1], WARP_SZ-1, WARP_SZ);
 
         prefix_sums[i] = sum;
     }
@@ -284,7 +284,7 @@ static void lower_sort(uint32_t dst[], const uint2 src[],
     __syncthreads();
 
     carry_sum = sum_up(carry_sum, SORT_BLOCKDIM/WARP_SZ);
-    carry_sum = __shfl_sync(0xffffffff, carry_sum, warpid);
+    carry_sum = __shfl_sync(0xffffffff, carry_sum, warpid, WARP_SZ);
     carry_sum += base;
 
     #pragma unroll

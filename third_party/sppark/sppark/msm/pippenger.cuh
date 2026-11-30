@@ -156,8 +156,7 @@ void accumulate(bucket_h buckets_[], uint32_t nwins, uint32_t wbits,
 
     static __device__ uint32_t streams[MSM_NSTREAMS];
     uint32_t& current = streams[sid % MSM_NSTREAMS];
-    uint32_t laneid;
-    asm("mov.u32 %0, %laneid;" : "=r"(laneid));
+    const uint32_t laneid = threadIdx.x % WARP_SZ;
     const uint32_t degree = bucket_t::degree;
     const uint32_t warp_sz = WARP_SZ / degree;
     const uint32_t lane_id = laneid / degree;
@@ -172,7 +171,7 @@ void accumulate(bucket_h buckets_[], uint32_t nwins, uint32_t wbits,
     x = xchg + threadIdx.x/degree;
 #else
     x = laneid == 0 ? atomicAdd(&current, warp_sz) : 0;
-    x = __shfl_sync(0xffffffff, x, 0) + lane_id;
+    x = __shfl_sync(0xffffffff, x, 0, WARP_SZ) + lane_id;
 #endif
 
     while (x < (nwins << wbits)) {
@@ -180,15 +179,9 @@ void accumulate(bucket_h buckets_[], uint32_t nwins, uint32_t wbits,
         x &= (1U << wbits) - 1;
         const uint32_t* h = &histogram[y][x];
 
-        uint32_t idx, len = h[0];
-
-        asm("{ .reg.pred %did;"
-            "  shfl.sync.up.b32 %0|%did, %1, %2, 0, 0xffffffff;"
-            "  @!%did mov.b32 %0, 0;"
-            "}" : "=r"(idx) : "r"(len), "r"(degree));
-
-        if (lane_id == 0 && x != 0)
-            idx = h[-1];
+        // 当前桶的起点是前一个桶的累计计数，每行首桶从零开始。
+        uint32_t idx = x ? h[-1] : 0;
+        uint32_t len = h[0];
 
         if ((len -= idx) && !(x == 0 && y == 0)) {
             const uint32_t* digs_ptr = &digits[y][idx];
@@ -213,7 +206,7 @@ void accumulate(bucket_h buckets_[], uint32_t nwins, uint32_t wbits,
         }
 
         x = laneid == 0 ? atomicAdd(&current, warp_sz) : 0;
-        x = __shfl_sync(0xffffffff, x, 0) + lane_id;
+        x = __shfl_sync(0xffffffff, x, 0, WARP_SZ) + lane_id;
     }
 
     cooperative_groups::this_grid().sync();
