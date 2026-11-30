@@ -29,6 +29,7 @@
 | DCU-005 | risc0-groth16-sys | 写公开输入时主机函数调用设备版 `to()` | CUDA 编译阶段 | 当前编译错误已解决，待功能验证 | DCC 探针及 JSON 对照通过，ffi.cu 已越过首错 |
 | DCU-006 | sppark / Groth16 | MSM 结果与点默认构造不可用 | CUDA 构造函数属性 | 当前编译错误已解决，待功能验证 | 两份源码的 DCU 探针、布局、文件往返通过 |
 | DCU-007 | risc0-groth16-sys | 点 C 校正项的主机标量乘法被当作设备调用 | CUDA 编译阶段 | 当前编译错误已解决，待功能验证 | 22 组 BN254 点运算对照通过，原诊断消失 |
+| DCU-008 | sppark / Groth16 | 系数数组的标量成员不可由主机默认构造 | CUDA 构造函数属性 | 当前编译错误已解决，待功能验证 | 两份源码的 DCU 系数分组、索引和文件往返通过 |
 
 
 ## 第三部分　详细问题记录
@@ -363,6 +364,50 @@ mont_t.cuh:402:26: note: candidate function not viable: call to __device__ funct
 
 **9. 最终状态**　当前编译错误已解决，待功能验证。点 C 的校正项已通过数值对照；完整证明生成与验证待测。
 
+#### DCU-008：系数预处理中的 `std::vector<coeff_t>` 无法默认构造元素
+
+**1. 问题描述**　`risc0-groth16-sys 0.1.0` 的 `preprocessed_coeffs` 在 `/root/risc0/risc0/groth16-sys/kernels/cuda/groth16_coeffs.cuh:62` 创建主机系数数组，DCC 报构造函数不可用。
+
+**2. 原始错误信息**　`/root/risc0/log/build_20261130_192210.log:770`，第 3685 行为 cc-rs 编译命令。
+
+```text
+stl_construct.h:119:25: error: no matching constructor for initialization of 'coeff_t'
+groth16_coeffs.cuh:62:26: note: in instantiation of member function 'std::vector<coeff_t>::vector' requested here
+```
+
+**3. 原始代码及功能**　`std::vector<coeff_t> coeffs(coeff_count_a + coeff_count_b);` 先创建元素，再把输入记录分到 A/B 两段，建立每组的起始索引并传到设备。每条记录含三个 32 位字段和一个 BN254 标量 `fr_t value`。
+
+**4. 问题分析**　DCC 在设备阶段也检查主机端的 `std::_Construct<coeff_t>`。此时 sppark 0.1.12 选用设备版 `fr_t`，它的空构造仅有 `__device__`，导致 `coeff_t` 的隐式构造不能从主机调用。DCU-006 已给基类 `mont_t()` 补了主机属性。直接编译真实预处理头文件即可复现。
+
+**5. 解决方案**　沿用同文件 `fp_t()` 的条件，只在 `__CUDA_ARCH__` 分支为 `fr_t()` 增加 `__host__`；保留原空函数体和设备属性。
+
+**6. 改动文件与内容**
+
+- registry 源码：`/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sppark-0.1.12/sppark/ff/alt_bn128.hpp`。
+- 仓库路径补丁：`/root/risc0/third_party/sppark/sppark/ff/alt_bn128.hpp`。两份已逐字节核对，原第 76 行构造函数移至第 80 行。registry 同目录的 `alt_bn128.hpp.orig` 已与发布包核对；`alt_bn128.hpp.pre-DCU-008` 保留本轮修改前含 DCU-006 的版本。
+
+```text
++76 #  ifdef __CUDA_ARCH__
++77     // 主机端构造系数数组时也需要 fr_t 的空构造。
++78     __host__
++79 #  endif
+ 80     __device__ __forceinline__ fr_t() {}
+```
+
+**7. 正确性与兼容性**　调用属性不改变标量初始化、Montgomery 表示或记录布局。设备端仍可默认构造 `coeff_t`；CUDA 主机阶段仍使用 BLST，纯 HIP 分支沿用原条件。NVIDIA 和原生 HIP 尚未实测。
+
+**8. 验证过程与结果**　加载 `/root/dtk_env.sh` 后，在 `/tmp/risc0-dcu008.bW5U7N` 运行 `bash probe.sh "$tag" "$inc"`（`inc` 为对应副本的 `sppark` 目录）。修改前复现原错。修改后以 `repo`、`registry` 为标记分别编译、链接，均在 gfx906 通过以下检查。
+
+```bash
+./"$tag" "$tag.bin" "$tag-reload.bin" "$tag-device.bin"
+python3 verify.py "$tag"
+```
+
+- 9 条交错输入按原代码预处理；写盘、读回、再写盘逐字节相同。设备内核读到的三个字段和每条标量的 32 字节均匹配独立参考。A/B 索引分别为 `[0,2,3,4,5]` 和 `[0,1,3,4]`。两端记录大小均为 48 字节，标量偏移均为 16。
+- `w="$PWD" python3 replay.py actual` 重放原 `ffi.cu` 编译命令。`actual-ffi.log` 中原诊断为 0；编译仍退出 1，新首错为 `pippenger.cuh:508:17: error: no matching function for call to 'batch_addition'`。
+
+**9. 最终状态**　当前编译错误已解决，待功能验证。系数预处理和设备读回已验证，端到端证明待测。
+
 ## 第四部分　当前移植进度与遗留问题
 
 sppark 的 CUDA 编译和设备枚举已通过。cust_raw 已链接 DTK 驱动库并枚举到 1 张 DCU。ZKP、RV32IM、recursion、Keccak、Groth16 的完整编译、r0vm 最终链接、Zeth 集成及证明生成与 receipt 验证仍待实测。下一轮从操作者提供的新错误继续。
@@ -371,4 +416,4 @@ DCU-003 的协议生成和单包构建已通过。日志第 453 行起另有并�
 
 DCU-004 的 Montgomery 默认参数和 DCU-005 的公开输入序列化均已通过局部验证。其后的 MSM 结果默认构造已按 DCU-006 修复。
 
-以 `build_20261130_192210.log` 为基准，按文件、行号和诊断文本去重，共 19 条源码诊断，按操作归为 6 组。已修 3 组、12 条：公开输入 `to()`（1 条）、MSM 点类型默认构造（10 条）、点 C 校正项的 `fr_t` 乘法（1 条）。待修 3 组、7 条：`coeff_t` 默认构造（1 条，当前首错由 `groth16_coeffs.cuh:62` 触发）、点运算中的域操作（4 条）、MSM 内核启动调用（2 条）。原日志触及编译器报错上限，局部重放后同组可出现更多位置。
+以 `build_20261130_192210.log` 为基准，按文件、行号和诊断文本去重，共 19 条源码诊断，按操作归为 6 组。已修 4 组、13 条：公开输入 `to()`（1 条）、MSM 点类型默认构造（10 条）、点 C 校正项的 `fr_t` 乘法（1 条）、`coeff_t` 默认构造（1 条）。待修 2 组、6 条：MSM 内核启动调用（2 条，当前首错为 `pippenger.cuh:508` 的 `batch_addition`）、点运算中的域操作（4 条）。原日志触及编译器报错上限，局部重放后同组可出现更多位置。
