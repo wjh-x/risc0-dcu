@@ -344,6 +344,15 @@ public:
       throw;
     }
 
+    return finish_proof(results);
+  }
+
+private:
+#ifdef __CUDA_ARCH__
+  // 设备阶段只需声明，证明点由主机端使用 BLST 合成。
+  groth16_proof finish_proof(msm_results& results);
+#else
+  groth16_proof finish_proof(msm_results& results) {
     results.a.add(fuzzed_results.a);
     results.b_g1.add(fuzzed_results.b_g1);
     results.b_g2.add(fuzzed_results.b_g2);
@@ -380,18 +389,18 @@ public:
     mult(p1, results.b_g1, r);
     results.c.add(p1);
 
-#ifndef __CUDA_ARCH__
-    // 在主机端从证明点 C 减去 [r·s]δ₁，使用 BLST 的标量表示。
+    // 从证明点 C 减去 [r·s]δ₁。
     fr_t rs = r * s;
 
     mult(p1, vk.delta_g1, rs);
     p1.cneg(true);
     results.c.add(p1);
-#endif
 
     return groth16_proof{results.a, results.c, results.b_g2};
   }
+#endif
 
+public:
   void write_precomputations_to_file(const char* fuzzed_results_path,
                                      const char* preprocessed_coeffs_path) {
     write_fuzzed_results_to_file(fuzzed_results_path);

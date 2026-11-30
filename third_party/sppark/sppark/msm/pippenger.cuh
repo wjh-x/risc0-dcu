@@ -462,7 +462,9 @@ public:
         std::vector<bucket_t> ones(gpu.sm_count() * BATCH_ADD_BLOCK_SIZE / WARP_SZ);
 
         out.inf();
+#ifndef __CUDA_ARCH__
         point_t p;
+#endif
 
         try {
             // |scalars| being nullptr means the scalars are pre-loaded to
@@ -546,10 +548,13 @@ public:
                     }
                 }
 
+#ifndef __CUDA_ARCH__
+                // 窗口结果拷回主机后，用主机域类型归并。
                 if (i > 0) {
                     collect(p, res, ones);
                     out.add(p);
                 }
+#endif
 
                 gpu[i&1].DtoH(ones, d_buckets + (nwins << (wbits-1)));
                 gpu[i&1].DtoH(res, d_buckets, sizeof(bucket_h)<<(wbits-1));
@@ -564,8 +569,10 @@ public:
 #endif
         }
 
+#ifndef __CUDA_ARCH__
         collect(p, res, ones);
         out.add(p);
+#endif
 
         return RustError{cudaSuccess};
     }
