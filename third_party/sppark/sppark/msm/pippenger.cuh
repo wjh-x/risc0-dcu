@@ -145,7 +145,7 @@ void breakdown(vec2d_t<uint32_t> digits, const scalar_t scalars[], size_t len,
 template<class bucket_t,
          class affine_h,
          class bucket_h = class bucket_t::mem_t,
-         class affine_t = class bucket_t::affine_t>
+         class affine_t = typename bucket_t::affine_t>
 __launch_bounds__(ACCUMULATE_NTHREADS) __global__
 void accumulate(bucket_h buckets_[], uint32_t nwins, uint32_t wbits,
                 /*const*/ affine_h points_[], const vec2d_t<uint32_t> digits,

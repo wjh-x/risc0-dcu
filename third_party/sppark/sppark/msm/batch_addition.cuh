@@ -131,9 +131,10 @@ void batch_diff(bucket_h ret[], const affine_h points[], uint32_t npoints,
                 bool accumulate = false, uint32_t sid = 0)
 {   add<bucket_t>(ret, points, npoints, bitmap, refmap, accumulate, sid);   }
 
+// 桶的仿射点类型可以是 using 定义的别名。
 template<class bucket_t, class affine_h,
          class bucket_h = class bucket_t::mem_t,
-         class affine_t = class bucket_t::affine_t>
+         class affine_t = typename bucket_t::affine_t>
 __launch_bounds__(BATCH_ADD_BLOCK_SIZE) __global__
 void batch_addition(bucket_h ret[], const affine_h points[], size_t npoints,
                     const uint32_t digits[], const uint32_t& ndigits)
