@@ -14,7 +14,7 @@
 
 #include "eval_check.cuh"
 
-#include "cuda.h"
+#include "risc0_cuda_launch.h"
 #include "supra/fp.h"
 
 #include <exception>
