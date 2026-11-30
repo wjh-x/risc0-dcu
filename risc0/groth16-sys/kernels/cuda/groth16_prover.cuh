@@ -380,11 +380,14 @@ public:
     mult(p1, results.b_g1, r);
     results.c.add(p1);
 
+#ifndef __CUDA_ARCH__
+    // 在主机端从证明点 C 减去 [r·s]δ₁，使用 BLST 的标量表示。
     fr_t rs = r * s;
 
     mult(p1, vk.delta_g1, rs);
     p1.cneg(true);
     results.c.add(p1);
+#endif
 
     return groth16_proof{results.a, results.c, results.b_g2};
   }

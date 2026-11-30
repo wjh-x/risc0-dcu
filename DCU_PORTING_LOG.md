@@ -28,6 +28,7 @@
 | DCU-004 | sppark / risc0-groth16-sys | mont_t.cuh 的默认字数引用同名形参 | C++ 默认参数作用域 | 当前编译错误已解决，待功能验证 | 两份 BN254 头文件编译通过；原 ffi.cu 其余错误待处理 |
 | DCU-005 | risc0-groth16-sys | 写公开输入时主机函数调用设备版 `to()` | CUDA 编译阶段 | 当前编译错误已解决，待功能验证 | DCC 探针及 JSON 对照通过，ffi.cu 已越过首错 |
 | DCU-006 | sppark / Groth16 | MSM 结果与点默认构造不可用 | CUDA 构造函数属性 | 当前编译错误已解决，待功能验证 | 两份源码的 DCU 探针、布局、文件往返通过 |
+| DCU-007 | risc0-groth16-sys | 点 C 校正项的主机标量乘法被当作设备调用 | CUDA 编译阶段 | 当前编译错误已解决，待功能验证 | 22 组 BN254 点运算对照通过，原诊断消失 |
 
 
 ## 第三部分　详细问题记录
@@ -324,6 +325,44 @@ alt_bn128-fp2.hpp
 
 **9. 最终状态**　当前编译错误已解决，待功能验证。完整 MSM 数值和 Groth16 证明生成与验证仍待测。
 
+#### DCU-007：证明点 C 的主机校正项误用设备端标量乘法
+
+**1. 问题描述**　`risc0-groth16-sys 0.1.0` 的 `groth16_prover::prove()` 计算 `fr_t rs = r * s;` 时失败，原日志指向第 382 行，DCU-006 提交后为第 383 行。
+
+**2. 原始错误信息**　`/root/risc0/log/build_20261130_192210.log:665`，第 3685 行为编译命令。
+
+```text
+groth16_prover.cuh:382:17: error: invalid operands to binary expression ('fr_t' and 'fr_t')
+mont_t.cuh:402:26: note: candidate function not viable: call to __device__ function from __host__ function
+```
+
+**3. 原始代码及功能**　先计算 BN254 标量域乘积 `rs`，再用 `mult(p1, vk.delta_g1, rs)` 计算 G1 点。随后 `cneg(true)` 取负并累加到证明点 C，即 `C ← C − [rs]δ₁`。
+
+**4. 问题分析**　`prove()` 在主机完成这项运算。CUDA 主机阶段使用 BLST 0.3.15 的 Montgomery 乘法；设备阶段 sppark 0.1.12 为 `fr_t` 选择只可由设备调用的 `mont_t::operator*`。DCC 在设备阶段也检查主机函数。原代码在调用 `mult()` 前计算乘积，超出了 `util.cuh:124` 中已有的主机分支。
+
+**5. 解决方案**　将四步校正运算一并限定到主机编译阶段，避免在设备阶段单独保留使用旧 `p1` 的取负和加法。
+
+**6. 改动文件与内容**　`/root/risc0/risc0/groth16-sys/kernels/cuda/groth16_prover.cuh`。原第 383–387 行的计算移至第 385–389 行，新增三行。
+
+```text
++383 #ifndef __CUDA_ARCH__
++384     // 在主机端从证明点 C 减去 [r·s]δ₁，使用 BLST 的标量表示。
+ 385     fr_t rs = r * s;
+ 387     mult(p1, vk.delta_g1, rs);
+ 388     p1.cneg(true);
+ 389     results.c.add(p1);
++390 #endif
+```
+
+**7. 正确性与兼容性**　主机预处理后的探针逐字节相同，保留原有随机标量表示、点乘、负号和加法顺序。该段不启动内核。NVIDIA CUDA 尚未实测。
+
+**8. 验证过程与结果**　加载 `/root/dtk_env.sh` 后，在 `/tmp/risc0-dcu007.c6AAz9` 提取修改前后的源码片段，使用真实 BLST、sppark 和项目的 `mult()`。
+
+- `bash probe.sh before dcu` 复现原错。`bash probe.sh after dcu && ./after-dcu vectors.txt` 分步编译、链接并通过全部 22 组向量；修改前后的主机版本也全部通过。Python 独立解码 Montgomery 标量并以仿射坐标计算期望点，覆盖零、模数减一、无穷远结果及 15 组按项目采样宽度生成的随机值。
+- `cmp before-host.ii after-host.ii` 通过。`w="$PWD" python3 replay.py actual` 重放原始 `ffi.cu` 命令，本条标量乘法诊断为 0；编译仍退出 1，首错来自 `groth16_coeffs.cuh:62` 构造 `std::vector<coeff_t>`。
+
+**9. 最终状态**　当前编译错误已解决，待功能验证。点 C 的校正项已通过数值对照；完整证明生成与验证待测。
+
 ## 第四部分　当前移植进度与遗留问题
 
 sppark 的 CUDA 编译和设备枚举已通过。cust_raw 已链接 DTK 驱动库并枚举到 1 张 DCU。ZKP、RV32IM、recursion、Keccak、Groth16 的完整编译、r0vm 最终链接、Zeth 集成及证明生成与 receipt 验证仍待实测。下一轮从操作者提供的新错误继续。
@@ -332,4 +371,4 @@ DCU-003 的协议生成和单包构建已通过。日志第 453 行起另有并�
 
 DCU-004 的 Montgomery 默认参数和 DCU-005 的公开输入序列化均已通过局部验证。其后的 MSM 结果默认构造已按 DCU-006 修复。
 
-以 `build_20261130_192210.log` 为基准，按文件、行号和诊断文本去重，共 19 条源码诊断，按操作归为 6 组。已修 2 组：公开输入 `to()`（1 条）、MSM 点类型默认构造（10 条）。待修 4 组：`fr_t` 乘法（1 条，当前首错为 `groth16_prover.cuh:383`）、`coeff_t` 默认构造（1 条）、点运算中的域操作（4 条）、MSM 内核启动调用（2 条）。原日志触及编译器报错上限，局部重放后同组可出现更多位置。
+以 `build_20261130_192210.log` 为基准，按文件、行号和诊断文本去重，共 19 条源码诊断，按操作归为 6 组。已修 3 组、12 条：公开输入 `to()`（1 条）、MSM 点类型默认构造（10 条）、点 C 校正项的 `fr_t` 乘法（1 条）。待修 3 组、7 条：`coeff_t` 默认构造（1 条，当前首错由 `groth16_coeffs.cuh:62` 触发）、点运算中的域操作（4 条）、MSM 内核启动调用（2 条）。原日志触及编译器报错上限，局部重放后同组可出现更多位置。
