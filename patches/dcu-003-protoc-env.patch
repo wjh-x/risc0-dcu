@@ -1,0 +1,12 @@
+--- a/dtk_env.sh
++++ b/dtk_env.sh
+@@ -4,3 +4,9 @@
+ export CUDA_PATH=${CUDA_ROOT}
+ export CUDA_LIBRARY_PATH=$CUDA_PATH/lib64:$CUDA_LIBRARY_PATH
+ source /root/.cargo/env
++
++# 未指定 protoc 且 PATH 中找不到时，使用容器内 PyTorch 随附的主机编译器。
++if [ -z "${PROTOC:-}" ] && ! command -v protoc >/dev/null 2>&1 && \
++   [ -x /usr/local/lib/python3.11/site-packages/torch/bin/protoc ]; then
++    export PROTOC=/usr/local/lib/python3.11/site-packages/torch/bin/protoc
++fi

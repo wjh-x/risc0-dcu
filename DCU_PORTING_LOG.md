@@ -24,6 +24,8 @@
 | ------- | ------------- | ------------------------------------ | ------- | --------------- | ---------------------------- |
 | DCU-001 | sppark 0.1.12 | 编译 all_gpus.cpp 时无法识别 cudaDeviceProp | 编译器语言模式 | 当前编译错误已解决，待功能验证 | 单包 release、DCU 枚举通过 |
 | DCU-002 | cust_raw / find_cuda_helper | 未识别直接包含 libcuda.so 的目录 | 驱动库路径探测 | 当前编译错误已解决，待功能验证 | release 链接、Driver API 枚举通过 |
+| DCU-003 | circom-witnesscalc 0.2.1 / prost-build | 构建脚本找不到 protoc | 主机构建工具发现 | 当前编译错误已解决，待功能验证 | 单包 release、两个协议类型编解码通过 |
+| DCU-004 | sppark / risc0-groth16-sys | mont_t.cuh 的默认字数引用同名形参 | C++ 默认参数作用域 | 当前编译错误已解决，待功能验证 | 两份 BN254 头文件编译通过；原 ffi.cu 其余错误待处理 |
 
 
 ## 第三部分　详细问题记录
@@ -127,6 +129,110 @@ ldd "$p/target/release/dcu002-check"
 
 **9. 最终状态**　当前编译错误已解决，待功能验证。已验证到 Driver API 的实际链接与设备枚举。
 
+#### DCU-003：circom-witnesscalc 生成协议代码时找不到 protoc
+
+**1. 问题描述**　`risc0-r0vm/cuda → risc0-zkvm → risc0-groth16 → circom-witnesscalc 0.2.1`。失败点在容器 `/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/circom-witnesscalc-0.2.1/build.rs:8`。本次修正主机构建环境，两份第三方源码均无需改动。
+
+**2. 原始错误信息**　`/root/risc0/log/build_20261130_185213.log:440–448`，第 443 行给出实际构建脚本，第 445 行显示正在处理 `protos/messages.proto`。
+
+```text
+error: failed to run custom build command for `circom-witnesscalc v0.2.1`
+Error: Custom { kind: NotFound, error: "Could not find `protoc`. …" }
+```
+
+**3. 原始代码及功能**　`build.rs:8、10` 分别调用 `prost_build::compile_protos` 处理 `messages.proto` 和 `vm.proto`。生成的 Rust 消息类型由 `src/lib.rs:31、34` 引入，用于读写计算图与 VM 元数据。
+
+**4. 问题分析**　`prost-build 0.13.5/src/config.rs:1251–1255` 优先取 `PROTOC`，未设置时从 `PATH` 执行 `protoc`。出错环境中前者未设置，后者找不到命令。容器已有 PyTorch 随附的 `libprotoc 3.13.0`。用第 443 行的原脚本、相同输入和空输出目录重放，默认环境退出 1；仅显式指定这个可执行文件，脚本退出 0。
+
+**5. 解决方案**　在现有 DTK 环境脚本中设置后备 `PROTOC`。显式指定的编译器优先，其次使用 `PATH` 中的编译器，仅在两者均未提供时选用容器内已验证的版本。
+
+**6. 改动文件与内容**
+
+- 容器生效文件为 `/root/dtk_env.sh`，原件为 `/root/dtk_env.sh.before-DCU-003`。在原第 6 行之后追加以下配置，第 7 行为空行。
+- 仓库重放补丁为 `/root/risc0/patches/dcu-003-protoc-env.patch`。已用 `patch --fuzz=0 -p1` 对原件副本重放，与生效文件逐字节一致。
+
+```text
++8  # 未指定 protoc 且 PATH 中找不到时，使用容器内 PyTorch 随附的主机编译器。
++9  if [ -z "${PROTOC:-}" ] && ! command -v protoc >/dev/null 2>&1 && \
++10     [ -x /usr/local/lib/python3.11/site-packages/torch/bin/protoc ]; then
++11      export PROTOC=/usr/local/lib/python3.11/site-packages/torch/bin/protoc
++12  fi
+```
+
+**7. 正确性与影响**　沿用上游的协议定义、生成流程和 Rust 依赖版本，未改变见证计算或 DCU 内核。项目 CI 的 `.github/actions/protoc/action.yml` 使用 31.1；本轮验证仅覆盖现有 3.13.0 对上述两份协议的支持。其他环境可通过 `PROTOC` 或 `PATH` 指定其可用编译器。
+
+**8. 验证过程与结果**　新 SSH 会话执行 `source /root/dtk_env.sh` 后，`"$PROTOC" --version` 返回 `libprotoc 3.13.0`。原脚本成功生成两个协议模块及 `bindings.rs`；显式 `PROTOC` 和已有 `PATH` 编译器的优先级也分别通过检测。根 workspace 默认依赖图无法用 `-p` 直接选中该可选 crate，改用临时清单并逐项比对项目锁定版本：
+
+```bash
+p=/tmp/risc0-dcu003.9dm73B/probe/Cargo.toml
+export RUSTFLAGS='-Ctarget-cpu=native' CARGO_TARGET_DIR=/root/risc0/target
+cargo build --manifest-path "$p" --offline --locked --release -p circom-witnesscalc --lib
+cargo run --manifest-path "$p" --offline --locked --release --bin dcu003-protocol-check
+```
+
+两条命令均退出 0。`BigUInt` 的小端字节 `34 12` 编码为 `0a 02 34 12`，`VmMd.main_template_id = 150` 编码为 `08 96 01`。两组字节均可解码回原值。
+
+**9. 最终状态**　当前编译错误已解决，待功能验证。单包和协议编解码已验证，整体证明生成与 receipt 验证仍待实测。
+
+#### DCU-004：sppark Montgomery 模板的默认字数被同名形参遮蔽
+
+**1. 问题描述**　`risc0-groth16-sys 0.1.0` 编译 `kernels/cuda/ffi.cu:6` 时，经 `ff/alt_bn128-fp2.hpp:8 → ff/alt_bn128.hpp:51` 引入 `sppark 0.1.12` 的设备端 `ff/mont_t.cuh`。四个函数声明均写了 `size_t n=n`。
+
+**2. 原始错误信息**　`/root/risc0/log/build_20261130_190452.log:194–205`。第 2764 行是实际 Groth16 编译命令。本日志没有 DCU-003 的缺失 protoc 诊断。
+
+```text
+mont_t.cuh:49:39: error: default argument references parameter 'n'
+                             size_t n=n)
+                                      ^
+```
+
+**3. 原始代码及功能**　类成员 `n=(N+31)/32` 表示域元素占用的 32 位字数。设备函数 `mul_n`、`cmad_n`、`cadd_n` 用给定字数执行分字乘法、带进位乘加和加法；嵌套类的 `wide_t::mad_row` 累加一行部分积。调用者既有省略长度的调用（如第 117、119 行），也有显式传入 `2*n-2`、`n-2` 或 `n-i-1` 的调用（第 128、152、157 行）。
+
+**4. 问题分析**　形参声明后，同名形参遮蔽类成员。DCC 的 C++ 前端将默认表达式中未限定的 `n` 绑定到形参，而形参值不能用作这里的默认实参。独立编译真实 BN254 头文件也在原第 49、58、70、100 行报出相同错误，触发点在设备模板解析阶段。
+
+**5. 解决方案**　将四处默认值显式限定为 `mont_t::n`。包括嵌套类中的声明在内，这一写法取当前模板实例的字数。保留形参名及函数体，使显式传入的长度继续生效。
+
+历史资料《risc0项目移植1》的截图中，`mul_n`、`cmad_n` 写作 `size_t n1=n`，循环也改用 `j<n1`。完整地重命名形参可得到相同的长度语义。本次用 `mont_t::n` 明确默认值，可保留函数体原样。例如 BN254 默认处理 8 个字，第 152 行传入 `n-2` 时，`mul_n` 实际处理 6 个字。
+
+**6. 改动文件与内容**
+
+- 容器 registry 源码为 `/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sppark-0.1.12/sppark/ff/mont_t.cuh`，同目录原件为 `mont_t.cuh.orig`，已与 0.1.12 发布包核对。
+- RISC0 构建使用 `/root/risc0/third_party/sppark/sppark/ff/mont_t.cuh`。两份修正后的文件逐字节一致。第 43 行补充中文注释；下列行号在修改前后相同。
+
+```text
+-43  static const size_t n = (N+31)/32;
++43  static const size_t n = (N+31)/32;  // 完整域元素的 32 位字数，供下方默认参数使用。
+-49  size_t n=n)
++49  size_t n = mont_t::n)
+-58  size_t n=n)
++58  size_t n = mont_t::n)
+-70  static inline void cadd_n(uint32_t* acc, const uint32_t* a, size_t n=n)
++70  static inline void cadd_n(uint32_t* acc, const uint32_t* a, size_t n = mont_t::n)
+-100  const uint32_t* a, uint32_t bi, size_t n=n)
++100  const uint32_t* a, uint32_t bi, size_t n = mont_t::n)
+```
+
+**7. 正确性与兼容性**　BN254 的基域和标量域均实例化 `mont_t<254,...>`，默认长度为 8 个 32 位字。显式实参、循环边界、进位链、Montgomery 常数及 PTX 均沿用原实现。修改使用标准 C++ 类作用域限定；NVIDIA 设备端未实测。数值验证的实际边界见下。
+
+**8. 验证过程与结果**　临时目录为 `/tmp/risc0-dcu004.HCxN2c`。探针 `header.cu` 包含真实 `ff/alt_bn128.hpp`，并在设备编译阶段断言 Fp、Fr 均为 254 位、各占 8 个字。
+
+```bash
+w=/tmp/risc0-dcu004.HCxN2c
+idx=/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f
+nvcc -arch=native -I /root/risc0/third_party/sppark/sppark -I "$idx/blst-0.3.15/blst/src" -c "$w/header.cu" -o "$w/workspace.o"
+nvcc -arch=native -I "$idx/sppark-0.1.12/sppark" -I "$idx/blst-0.3.15/blst/src" -c "$w/header.cu" -o "$w/registry.o"
+```
+
+- 修改前同一探针复现四条错误；修改后两次编译均退出 0，生成对象文件。
+- 在 `/root/risc0/risc0/groth16-sys` 重放日志第 2764 行命令，仅将 `-o` 指向临时目录。四处默认参数诊断全部消失；翻译单元仍退出 1，下一处是 `groth16_prover.cuh:89` 的 `v.to()` 从主机侧调用设备函数。输出见 `$w/ffi-after.log`。
+- 用实际 Fp、Fr 运算构造了 16 组向量，拟与 Python 整数参考值比较加、乘、平方。编译 `$w/field.cu` 时 DCC 在 `NV ptx asm transform` 阶段收到段错误（`$w/field-build.log`），未生成测试程序，数值对照未执行。
+
+**9. 最终状态**　当前编译错误已解决，待功能验证。已验证默认参数修复；Groth16 整体编译、设备端数值正确性和证明验证仍待实测。
+
 ## 第四部分　当前移植进度与遗留问题
 
 sppark 的 CUDA 编译和设备枚举已通过。cust_raw 已链接 DTK 驱动库并枚举到 1 张 DCU。ZKP、RV32IM、recursion、Keccak、Groth16 的完整编译、r0vm 最终链接、Zeth 集成及证明生成与 receipt 验证仍待实测。下一轮从操作者提供的新错误继续。
+
+DCU-003 的协议生成和单包构建已通过。日志第 453 行起另有并行 CUDA 编译任务的诊断，留待操作者重新整体编译后按首错处理。
+
+新日志第 194 行的 Montgomery 模板错误已按 DCU-004 修正。Groth16 当前停在主机／设备函数调用，尚未完成该组件编译。
