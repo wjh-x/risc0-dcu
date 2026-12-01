@@ -61,7 +61,6 @@ fn build_cuda_kernels() {
     let mut build = cc::Build::new();
     build
         .cuda(true)
-        .cudart(&risc0_build_kernel::default_cudart())
         .debug(false)
         .flag("-diag-suppress=177")
         .flag("-diag-suppress=550")
@@ -74,7 +73,12 @@ fn build_cuda_kernels() {
     if env::var_os("NVCC_PREPEND_FLAGS").is_none() && env::var_os("NVCC_APPEND_FLAGS").is_none() {
         build.flag("-arch=native");
     }
-    build.files(glob_paths("kernels/cuda/*.cu")).compile(output);
+    build.files(glob_paths("kernels/cuda/*.cu"));
+    risc0_build_kernel::compile_cuda_archive(
+        &mut build,
+        output,
+        &risc0_build_kernel::default_cudart(),
+    );
 }
 
 fn rerun_if_changed<P: AsRef<Path>>(path: P) {

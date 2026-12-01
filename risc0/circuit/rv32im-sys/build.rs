@@ -64,7 +64,6 @@ fn build_cuda_kernels() {
     let mut build = cc::Build::new();
     build
         .cuda(true)
-        .cudart(&risc0_build_kernel::default_cudart())
         .debug(false)
         .flag("-diag-suppress=177")
         .flag("-diag-suppress=550")
@@ -82,15 +81,7 @@ fn build_cuda_kernels() {
     if env::var_os("NVCC_PREPEND_FLAGS").is_none() && env::var_os("NVCC_APPEND_FLAGS").is_none() {
         build.flag("-arch=native");
     }
-    let version = std::process::Command::new(build.get_compiler().path())
-        .arg("--version")
-        .output();
-    if version.is_ok_and(|out| {
-        out.status.success()
-            && String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .any(|line| line.starts_with("dcc version:"))
-    }) {
+    if risc0_build_kernel::dcc_bin_dir(&build).is_some() {
         // 允许设备函数调用，避免 DCC 强制展开 steps.cu 的调用链而耗尽内存。
         build
             .flag("-mllvm")
@@ -98,7 +89,12 @@ fn build_cuda_kernels() {
             .flag("-mllvm")
             .flag("-amdgpu-function-calls=true");
     }
-    build.files(glob_paths("kernels/cuda/*.cu")).compile(output);
+    build.files(glob_paths("kernels/cuda/*.cu"));
+    risc0_build_kernel::compile_cuda_archive(
+        &mut build,
+        output,
+        &risc0_build_kernel::default_cudart(),
+    );
 }
 
 fn rerun_if_changed<P: AsRef<Path>>(path: P) {

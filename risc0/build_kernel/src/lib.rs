@@ -202,7 +202,6 @@ impl KernelBuild {
 
         build
             .cuda(true)
-            .cudart(&cudart)
             .debug(false)
             .ccbin(env::var("NVCC_CCBIN").is_err())
             .flag("-diag-suppress=177")
@@ -210,8 +209,8 @@ impl KernelBuild {
             .flag("-Xcudafe")
             .flag("--display_error_number")
             .flag("-Xcompiler")
-            .flag("-Wno-missing-braces,-Wno-unused-function")
-            .compile(output);
+            .flag("-Wno-missing-braces,-Wno-unused-function");
+        compile_cuda_archive(&mut build, output, &cudart);
     }
 
     fn compile_metal(&mut self, output: &str) {
@@ -342,6 +341,85 @@ impl KernelBuild {
 
         println!("cargo:{}={}", output, out_path.display());
     }
+}
+
+/// 返回当前 DCC 配套的 LLVM 工具目录，供设备编译和链接共用。
+pub fn dcc_bin_dir(build: &cc::Build) -> Option<PathBuf> {
+    let version = Command::new(build.get_compiler().path())
+        .arg("--version")
+        .output()
+        .expect("query CUDA compiler version");
+    let text = String::from_utf8_lossy(&version.stdout);
+    if !version.status.success() || !text.lines().any(|line| line.starts_with("dcc version:")) {
+        return None;
+    }
+    Some(PathBuf::from(
+        text.lines()
+            .find_map(|line| line.strip_prefix("InstalledDir: "))
+            .expect("DCC version output lacks InstalledDir"),
+    ))
+}
+
+/// DCC 的 --device-link 只生成占位对象。用同一套 DTK 链接各架构镜像，再交给 cc 归档。
+pub fn compile_cuda_archive(build: &mut cc::Build, output: &str, cudart: &str) {
+    build.cudart(cudart);
+    let cuda_count = build
+        .get_files()
+        .filter(|p| p.extension().is_some_and(|x| x == "cu"))
+        .count();
+    let Some(bin) = (cuda_count > 1).then(|| dcc_bin_dir(build)).flatten() else {
+        build.compile(output);
+        return;
+    };
+
+    let objects = build.compile_intermediates();
+    let scratch = tempdir_in(env::var_os("OUT_DIR").unwrap()).unwrap();
+    let combined = scratch.path().join("combined.o");
+    let member = scratch.path().join(format!("{output}_linked.o"));
+    let list = Command::new(bin.join("clang-offload-bundler"))
+        .args(["--list", "--type=o"])
+        .arg("--input")
+        .arg(&objects[0])
+        .output()
+        .expect("list DCC object targets");
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let targets = String::from_utf8(list.stdout).unwrap();
+    let mut archs = targets
+        .lines()
+        .filter_map(|s| s.strip_prefix("hip-amdgcn-amd-amdhsa--"))
+        .peekable();
+    assert!(
+        archs.peek().is_some(),
+        "no DCU targets in {}",
+        objects[0].display()
+    );
+    let mut link = Command::new(bin.join("clang++"));
+    link.args(["--hip-link", "-fgpu-rdc", "-nostdlib", "-r", "-fPIC"]);
+    for arch in archs {
+        link.arg(format!("--offload-arch={arch}"));
+    }
+    checked(link.args(&objects).arg("-o").arg(&combined));
+
+    // 每个静态库单独注册镜像，避免主机链接器合并不同库的弱注册句柄。
+    let mut objcopy = Command::new(bin.join("llvm-objcopy"));
+    for symbol in ["__hip_fatbin", "__hip_gpubin_handle"] {
+        objcopy.arg(format!("--redefine-sym={symbol}={symbol}_{output}"));
+    }
+    checked(objcopy.arg(&combined).arg(&member));
+    cc::Build::new()
+        .cuda(true)
+        .cudart(cudart)
+        .object(member)
+        .compile(output);
+}
+
+fn checked(cmd: &mut Command) {
+    let status = cmd.status().unwrap_or_else(|err| panic!("{cmd:?}: {err}"));
+    assert!(status.success(), "{cmd:?}: {status}");
 }
 
 fn risc0_cache() -> PathBuf {
