@@ -82,6 +82,22 @@ fn build_cuda_kernels() {
     if env::var_os("NVCC_PREPEND_FLAGS").is_none() && env::var_os("NVCC_APPEND_FLAGS").is_none() {
         build.flag("-arch=native");
     }
+    let version = std::process::Command::new(build.get_compiler().path())
+        .arg("--version")
+        .output();
+    if version.is_ok_and(|out| {
+        out.status.success()
+            && String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line.starts_with("dcc version:"))
+    }) {
+        // 允许设备函数调用，避免 DCC 强制展开 steps.cu 的调用链而耗尽内存。
+        build
+            .flag("-mllvm")
+            .flag("-amdgpu-early-inline-all=false")
+            .flag("-mllvm")
+            .flag("-amdgpu-function-calls=true");
+    }
     build.files(glob_paths("kernels/cuda/*.cu")).compile(output);
 }
 
