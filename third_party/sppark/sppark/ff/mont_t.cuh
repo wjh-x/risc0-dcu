@@ -835,6 +835,13 @@ public:
     static inline mont_t dot_product(const mont_t a[], const mont_t* b_ptr,
                                      size_t len, size_t stride_b = 1)
     {
+#if defined(__AMDGCN__)
+        // 在 DCU 上逐项做 Montgomery 域乘加，避免 PTX 隐式进位链。
+        mont_t sum(0u);
+        for (size_t j = 0; j < len; j++)
+            sum += a[j] * b_ptr[j * stride_b];
+        return sum;
+#else
         size_t i;
         mont_t tmp;
         wide_t even;
@@ -882,6 +889,7 @@ public:
         even.final_sub(carry, &tmp[0]);
 
         return even; // implicit cast to mont_t performs the reduction
+#endif
     }
 
     inline mont_t shfl(uint32_t idx, uint32_t mask = 0xffffffff) const

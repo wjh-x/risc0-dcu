@@ -11,8 +11,18 @@ void add_bb31_digit(fr_t& val, uint32_t digit)
     return;
   }
 
-  union { uint32_t u[2]; uint64_t ul; } temp[N ? N : 1];
   const uint64_t mod = 0x78000001;
+#if defined(__AMDGCN__)
+  // 逐字计算 val * mod + digit，高 32 位是下一字的进位。
+  uint64_t carry = digit;
+  for (int i = 0; i < N; i++) {
+    const uint64_t limb = val[i] * mod + carry;
+    val[i] = static_cast<uint32_t>(limb);
+    carry = limb >> 32;
+  }
+  val[N] = static_cast<uint32_t>(carry);
+#else
+  union { uint32_t u[2]; uint64_t ul; } temp[N ? N : 1];
 
   for (int i = 0; i < N; i++)
     temp[i].ul = val[i] * mod;
@@ -21,6 +31,7 @@ void add_bb31_digit(fr_t& val, uint32_t digit)
   for (int i = 1; i < N; i++)
     asm("addc.cc.u32 %0, %1, %2;" : "=r"(val[i]) : "r"(temp[i].u[0]), "r"(temp[i-1].u[1]));
   asm("addc.u32        %0, %1, 0;"  : "=r"(val[N]) : "r"(temp[N-1].u[1]));
+#endif
 }
 
 template<typename fr_t>
