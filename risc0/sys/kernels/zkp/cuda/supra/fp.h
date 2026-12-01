@@ -16,7 +16,8 @@
 
 #include <ff/baby_bear.hpp>
 
-static __device__ bb31_t pow(bb31_t b, int e) {
+// 域乘法返回 bb31_base，直接接收它可避免与浮点 pow 重载产生歧义。
+static __device__ bb31_t pow(bb31_base b, int e) {
   return b ^ (unsigned int)e;
 }
 
