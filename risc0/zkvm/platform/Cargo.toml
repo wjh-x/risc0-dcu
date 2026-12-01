@@ -18,9 +18,8 @@ stability = "0.2"
 [target.'cfg(target_os = "zkvm")'.dependencies]
 bytemuck = { version = "1.13", optional = true }
 critical-section = { version = "1.1.2", optional = true }
-embedded-alloc = { version = "0.6.0", features = [
-  "allocator_api",
-], optional = true }
+# guest 堆通过 GlobalAlloc 使用 TLSF，无需启用不稳定的 Allocator 接口。
+embedded-alloc = { version = "0.6.0", optional = true }
 getrandom = { version = "0.3", optional = true }
 getrandom-v2 = { version = "0.2", package = "getrandom", features = [
   "custom",
