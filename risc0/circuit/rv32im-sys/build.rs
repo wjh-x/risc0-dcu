@@ -64,7 +64,7 @@ fn build_cuda_kernels() {
     let mut build = cc::Build::new();
     build
         .cuda(true)
-        .cudart("static")
+        .cudart(&risc0_build_kernel::default_cudart())
         .debug(false)
         .flag("-diag-suppress=177")
         .flag("-diag-suppress=550")

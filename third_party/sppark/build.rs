@@ -127,6 +127,11 @@ fn main() {
             // 海光 DCC 默认按主机 C++ 处理 .cpp，此处需要 CUDA 运行时类型和平台宏。
             if cuda_version.lines().any(|line| line.starts_with("dcc version:")) {
                 nvcc.flag("-x").flag("cu");
+                // DTK 提供动态 cudart，把选用的链接方式传给依赖 sppark 的内核。
+                println!("cargo:rerun-if-env-changed=RISC0_CUDART_LINKAGE");
+                let cudart = env::var("RISC0_CUDART_LINKAGE").unwrap_or_else(|_| "shared".into());
+                nvcc.cudart(&cudart);
+                println!("cargo:CUDART={cudart}");
             }
             nvcc.file(&all_gpus)
                 .compile("sppark_cuda");

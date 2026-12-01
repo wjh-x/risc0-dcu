@@ -27,6 +27,11 @@ const METAL_INCS: &[(&str, &str)] = &[
     ("fpext.h", include_str!("../kernels/metal/fpext.h")),
 ];
 
+/// 使用 sppark 探测到的 CUDA 运行库链接方式，其他工具链沿用静态默认值。
+pub fn default_cudart() -> String {
+    env::var("DEP_SPPARK_CUDART").unwrap_or_else(|_| "static".into())
+}
+
 #[derive(Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum KernelType {
@@ -193,7 +198,7 @@ impl KernelBuild {
             build.flag("-arch=native");
         }
 
-        let cudart = env::var("RISC0_CUDART_LINKAGE").unwrap_or("static".to_string());
+        let cudart = env::var("RISC0_CUDART_LINKAGE").unwrap_or_else(|_| default_cudart());
 
         build
             .cuda(true)
