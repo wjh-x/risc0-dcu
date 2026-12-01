@@ -9,7 +9,8 @@
 # include "pow.hpp"
 # include <cassert>
 
-# ifdef __CUDACC__  // CUDA device-side field types
+// DCC 的 CUDA 模式也定义 __CUDACC__，AMD 目标使用原有 HIP 域运算。
+# if defined(__CUDACC__) && !defined(__AMDGCN__)
 #  include "mont32_t.cuh"
 # else
 #  include "mont32_t.hip"
@@ -107,7 +108,7 @@ public:
     {
         bb31_4_t ret;
 
-# ifdef __CUDA_ARCH__
+# if defined(__CUDA_ARCH__) && !defined(__AMDGCN__)
 #  ifdef __GNUC__
 #   define asm __asm__ __volatile__
 #  else
@@ -250,7 +251,7 @@ private:
     {
         bb31_4_t ret;
 
-# ifdef __CUDA_ARCH__
+# if defined(__CUDA_ARCH__) && !defined(__AMDGCN__)
 #  ifdef __GNUC__
 #   define asm __asm__ __volatile__
 #  else

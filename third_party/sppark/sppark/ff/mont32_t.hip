@@ -2,7 +2,8 @@
 // Licensed under the Apache License, Version 2.0, see LICENSE for details.
 // SPDX-License-Identifier: Apache-2.0
 
-#if defined(__HIPCC__) && !defined(__SPPARK_FF_MONT32_T_HIP__)
+#if (defined(__HIPCC__) || (defined(__CUDACC__) && defined(__AMDGCN__))) && \
+    !defined(__SPPARK_FF_MONT32_T_HIP__)
 #define __SPPARK_FF_MONT32_T_HIP__
 
 # include <cstddef>
