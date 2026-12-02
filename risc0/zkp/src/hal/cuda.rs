@@ -408,7 +408,16 @@ impl<CH: CudaHash + ?Sized> CudaHal<CH> {
             .get_attribute(DeviceAttribute::MaxThreadsPerBlock)
             .unwrap();
         let context = Context::new(device).unwrap();
-        context.set_flags(ContextFlags::SCHED_AUTO).unwrap();
+        // DTK 会拒绝重复设置已保留的主上下文，先核对主上下文的实际标志。
+        let mut flags = 0;
+        let mut active = 0;
+        let status = unsafe {
+            cust::sys::cuDevicePrimaryCtxGetState(device.as_raw(), &mut flags, &mut active)
+        };
+        let requested = ContextFlags::SCHED_AUTO;
+        if status != cust::sys::CUresult::CUDA_SUCCESS || flags != requested.bits() {
+            context.set_flags(requested).unwrap();
+        }
 
         let mut hal = Self {
             max_threads: max_threads as u32,
