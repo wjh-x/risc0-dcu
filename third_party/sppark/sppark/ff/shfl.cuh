@@ -16,8 +16,9 @@ static T shfl_idx(const T& src, unsigned int idx)
     const size_t len = sizeof(T)/sizeof(int);
     union { T val; int vec[len]; } ret{src};
 
+    // DCU 的 Wave64 含两个逻辑 warp，索引广播必须从本组取值。
     for (size_t i = 0; i < len; i++)
-        ret.vec[i] = __shfl_sync(0xffffffff, ret.vec[i], idx);
+        ret.vec[i] = __shfl_sync(0xffffffff, ret.vec[i], idx, WARP_SZ);
 
     return ret.val;
 }
