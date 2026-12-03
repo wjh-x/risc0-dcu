@@ -1,0 +1,47 @@
+diff --git a/risc0/circuit/rv32im-sys/kernels/cuda/witgen.h b/risc0/circuit/rv32im-sys/kernels/cuda/witgen.h
+index 0431bc8d..970000f2 100644
+--- a/risc0/circuit/rv32im-sys/kernels/cuda/witgen.h
++++ b/risc0/circuit/rv32im-sys/kernels/cuda/witgen.h
+@@ -46,12 +46,16 @@ struct ExecContext {
+ };
+ 
+ struct BufferObj {
++  __device__ explicit BufferObj(bool isGlobal) : isGlobal(isGlobal) {}
++  const bool isGlobal;
++
+   __device__ virtual Val load(ExecContext& ctx, size_t col, size_t back) = 0;
+   __device__ virtual void store(ExecContext& ctx, size_t col, Val val) = 0;
+ };
+ 
+ struct MutableBufObj : public BufferObj {
+-  __device__ MutableBufObj(Buffer& buf, size_t zeroBack = 0) : buf(buf), zeroBack(zeroBack) {}
++  __device__ MutableBufObj(Buffer& buf, size_t zeroBack = 0)
++      : BufferObj(false), buf(buf), zeroBack(zeroBack) {}
+ 
+   __device__ Val load(ExecContext& ctx, size_t col, size_t back) override {
+     if (zeroBack && col > zeroBack && back > 0) {
+@@ -72,7 +76,7 @@ struct MutableBufObj : public BufferObj {
+ using MutableBuf = MutableBufObj*;
+ 
+ struct GlobalBufObj : public BufferObj {
+-  __device__ GlobalBufObj(Buffer& buf) : buf(buf) {}
++  __device__ GlobalBufObj(Buffer& buf) : BufferObj(true), buf(buf) {}
+ 
+   __device__ Val load(ExecContext& ctx, size_t col, size_t back) override {
+     assert(back == 0);
+@@ -176,7 +180,15 @@ __device__ inline void storeExt(ExecContext& ctx, BoundLayout<Reg> reg, ExtVal v
+ }
+ 
+ __device__ inline Val load(ExecContext& ctx, BoundLayout<Reg> reg, size_t back) {
++#if defined(__clang__) && defined(__AMDGCN__)
++  // DCU 按缓冲区类型直接读取，避免虚调用在累积阶段读错选择列。
++  if (reg.buf->isGlobal) {
++    return static_cast<GlobalBuf>(reg.buf)->GlobalBufObj::load(ctx, reg.layout.col, back);
++  }
++  return static_cast<MutableBuf>(reg.buf)->MutableBufObj::load(ctx, reg.layout.col, back);
++#else
+   return reg.buf->load(ctx, reg.layout.col, back);
++#endif
+ }
+ 
+ __device__ inline ExtVal loadExt(ExecContext& ctx, BoundLayout<Reg> reg, size_t back) {
