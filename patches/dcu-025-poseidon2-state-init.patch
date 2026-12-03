@@ -1,0 +1,28 @@
+diff --git a/risc0/sys/kernels/zkp/cuda/supra/poseidon2.cuh b/risc0/sys/kernels/zkp/cuda/supra/poseidon2.cuh
+index 3b29b13d..f87f4c6f 100644
+--- a/risc0/sys/kernels/zkp/cuda/supra/poseidon2.cuh
++++ b/risc0/sys/kernels/zkp/cuda/supra/poseidon2.cuh
+@@ -58,7 +58,8 @@ __device__ __forceinline__ void multiply_by_4x4_circulant(fr_t x[4]) {
+ __device__ __forceinline__ void multiply_by_m_ext(fr_t cells[CELLS]) {
+   // Optimized method for multiplication by M_EXT.
+   // See appendix B of Poseidon2 paper for additional details.
+-  fr_t tmp_sums[4] = {0};
++  // fr_t 的默认构造不清零，四列的累加器都要显式置零。
++  fr_t tmp_sums[4] = {0, 0, 0, 0};
+ 
+   for (uint32_t i = 0; i < CELLS / 4; i++) {
+     fr_t* tmp = cells + i * 4;
+@@ -140,7 +141,12 @@ __launch_bounds__(256, 4) __global__
+   if (gid >= dim_x)
+     return;
+ 
+-  fr_t cells[CELLS] = {0};
++  fr_t cells[CELLS];
++  // 首轮吸收会写满输入区，剩余的容量区从零开始。
++#pragma unroll
++  for (uint32_t i = CELLS_RATE; i < CELLS; i++) {
++    cells[i] = 0;
++  }
+ 
+   matrix += gid;
+   uint32_t i = 0;
